@@ -1,0 +1,160 @@
+//@version=6
+// Funding & basis dislocation (pinechart, 2026-10-30).
+// Perpetual futures pay funding between longs and shorts to keep the perp near
+// spot. Persistent extremes mean positioning is crowded on one side:
+//  - Funding far above normal with open interest rising: crowded longs. A
+//    long-spot / short-perp (cash-and-carry) position collects the funding, and
+//    a long squeeze becomes more likely.
+//  - Funding far below normal with OI rising: crowded shorts, squeeze risk upward.
+//  - Cross-venue: when Binance and Hyperliquid fund the same coin very
+//    differently, long the perp where funding is lower and short it where it is
+//    higher. The two legs cancel price risk and collect the difference.
+// Data (pinechart provider, Binance USDⓈ-M): <SYMBOL>.P_FUNDING_APR = latest
+// settled rate, annualized from the actual settlement interval; <SYMBOL>_PREMIUM =
+// perp premium index; <SYMBOL>.P_OI = open interest (Binance keeps 30 days);
+// HYPERLIQUID:<COIN>.P_FUNDING_APR = Hyperliquid funding (settles hourly), annualized.
+// "Perpetual" can name a Hyperliquid market instead, including stock perps
+// (HYPERLIQUID:xyz:NVDA); the venue comparison is then off and OI is na (Hyperliquid
+// publishes no open-interest history).
+// Not modelled: fees, borrow costs, margin, or execution of the carry trade.
+// Crowding score, −20…+20: one number for overall positioning. Each input becomes a
+// z-score × 20/3, capped at ±20 (z = 3 is fully extreme, so ±10 takes about 1.5σ across
+// the inputs; on synthetic pure noise about 2% of bars cross it). The score is the weighted mean of
+// what's available: funding ×2, premium ×1, OI change ×1 (signed by funding's direction,
+// so rising OI confirms the crowding and falling OI fades it), Binance − Hyperliquid
+// spread ×1. +20 means longs are crowded and paying (long-squeeze risk, rich short-perp
+// carry); −20 means shorts are crowded (squeeze risk up). Beyond ±10 is marked crowded.
+// "View" picks what the pane draws; the dashboard and alerts always cover everything.
+// Marker shapes: red ▼ crowded longs, green ▲ crowded shorts, yellow ◆ venue spread.
+indicator("Funding & Basis Dislocation", overlay=false)
+
+V_SCORE   = "Crowding score (−20…+20)"
+V_FUNDING = "Funding: Binance vs Hyperliquid"
+V_SPREAD  = "Venue spread"
+V_PREMIUM = "Premium & open interest"
+V_ALL     = "Everything"
+view       = input.string(V_SCORE, "View", options=[V_SCORE, V_FUNDING, V_SPREAD, V_PREMIUM, V_ALL])
+score_hot  = input.float(10.0, "Crowded beyond |score|", minval=1.0, maxval=20.0, step=1.0)
+show_table = input.bool(true, "Show dashboard")
+perp_in    = input.string("", "Perpetual (blank = chart symbol)")
+z_hours    = input.int(90, "Z-score lookback (hours)", minval=4)
+z_extreme  = input.float(2.0, "Extreme |z|", minval=0.5, step=0.25)
+carry_min  = input.float(15.0, "Carry worth it above (APR %)", minval=0.0, step=1.0)
+oi_hours   = input.int(24, "Open-interest change lookback (hours)", minval=1)
+compare_hl = input.bool(true, "Compare with Hyperliquid funding")
+spread_min = input.float(5.0, "Venue spread worth it above (APR points)", minval=0.0, step=1.0)
+
+sym    = perp_in == "" ? syminfo.tickerid : perp_in
+on_hl  = str.startswith(sym, "HYPERLIQUID")
+hl_sym = on_hl ? sym : "HYPERLIQUID:" + (perp_in == "" ? syminfo.basecurrency : str.replace(perp_in, "BINANCE:", ""))
+// Lookbacks are in hours so funding (which settles every 1–8h) has history on any timeframe.
+// Capped at 1,000 bars: z-scores here need about twice their window to warm up, and the
+// OI score stacks its change lookback on top, so on a 5,000-bar 1m chart a 2,000-bar cap
+// left the OI component never warm.
+bar_secs = timeframe.in_seconds()
+z_len    = math.max(10, math.min(1000, math.round(z_hours * 3600 / bar_secs)))
+oi_len   = math.max(1, math.min(1000, math.round(oi_hours * 3600 / bar_secs)))
+
+funding_apr = request.security(sym + ".P_FUNDING_APR", timeframe.period, close, ignore_invalid_symbol=true) * 100
+premium_bps = request.security(sym + "_PREMIUM", timeframe.period, close, ignore_invalid_symbol=true) * 10000
+oi          = request.security(sym + ".P_OI", timeframe.period, close, ignore_invalid_symbol=true)
+hl_apr_raw  = request.security(hl_sym + ".P_FUNDING_APR", timeframe.period, close, ignore_invalid_symbol=true) * 100
+use_hl      = compare_hl and not on_hl
+hl_apr      = use_hl ? hl_apr_raw : na
+
+f_z(x, n) =>
+    sd = ta.stdev(x, n)
+    sd > 0 ? (x - ta.sma(x, n)) / sd : na
+
+funding_z  = f_z(funding_apr, z_len)
+premium_z  = f_z(premium_bps, z_len)
+oi_change  = oi[oi_len] > 0 ? 100 * (oi / oi[oi_len] - 1) : na
+oi_rising  = nz(oi_change) > 0
+
+crowded_long  = funding_z > z_extreme and oi_rising
+crowded_short = funding_z < -z_extreme and oi_rising
+carry_on      = funding_apr > carry_min
+reverse_carry = funding_apr < -carry_min
+
+// Binance minus Hyperliquid, APR points
+venue_spread   = funding_apr - hl_apr
+venue_z        = f_z(venue_spread, z_len)
+venue_dislocated = use_hl and math.abs(nz(venue_z)) > z_extreme and math.abs(nz(venue_spread)) > spread_min
+
+// --- Crowding score ---
+f_cap(z) => na(z) ? na : math.max(-20.0, math.min(20.0, z * 20.0 / 3.0))
+oi_z        = f_z(oi_change, z_len)
+c_funding   = f_cap(funding_z)
+c_premium   = f_cap(premium_z)
+c_oi        = na(c_funding) or na(oi_z) ? na : f_cap(oi_z) * (c_funding >= 0 ? 1 : -1)
+c_venue     = use_hl ? f_cap(venue_z) : na
+f_wsum(v, w) => na(v) ? 0.0 : v * w
+f_wcnt(v, w) => na(v) ? 0.0 : w
+score_w     = f_wcnt(c_funding, 2) + f_wcnt(c_premium, 1) + f_wcnt(c_oi, 1) + f_wcnt(c_venue, 1)
+score       = score_w > 0 ? (f_wsum(c_funding, 2) + f_wsum(c_premium, 1) + f_wsum(c_oi, 1) + f_wsum(c_venue, 1)) / score_w : na
+score_label = na(score) ? "n/a" : score > score_hot ? "longs crowded" : score < -score_hot ? "shorts crowded" : score > score_hot / 2 ? "leaning long" : score < -score_hot / 2 ? "leaning short" : "balanced"
+
+v_score   = view == V_SCORE
+v_funding = view == V_FUNDING or view == V_ALL
+v_spread  = view == V_SPREAD or view == V_ALL
+v_premium = view == V_PREMIUM or view == V_ALL
+
+// Score view: the composite, its thresholds, and where it turns crowded
+plot(v_score ? score : na, "Crowding score", score >= 0 ? color.new(color.red, math.max(0, 70 - 3.5 * score)) : color.new(color.green, math.max(0, 70 + 3.5 * score)), style=plot.style_columns)
+hline(v_score ? score_hot : na, "Longs crowded", color.new(color.red, 50), linestyle=hline.style_dotted)
+hline(v_score ? -score_hot : na, "Shorts crowded", color.new(color.green, 50), linestyle=hline.style_dotted)
+hline(v_score ? 20 : na, "Max", color.new(color.gray, 80))
+hline(v_score ? -20 : na, "Min", color.new(color.gray, 80))
+plotshape(v_score and score > score_hot and not (score[1] > score_hot), "Turned long-crowded", shape.triangledown, location.top, color.red, size=size.tiny)
+plotshape(v_score and score < -score_hot and not (score[1] < -score_hot), "Turned short-crowded", shape.triangleup, location.bottom, color.green, size=size.tiny)
+
+// Funding view: both venues' funding, the carry thresholds, crowding
+plot(v_funding ? funding_apr : na, "Perp funding APR %", color.new(color.teal, 0), 2)
+plot(v_funding ? hl_apr : na, "Hyperliquid funding APR %", color.new(color.fuchsia, 0), 1)
+hline(v_funding ? carry_min : na, "Carry threshold", color.new(color.teal, 60), linestyle=hline.style_dotted)
+hline(v_funding ? -carry_min : na, "Reverse carry threshold", color.new(color.red, 60), linestyle=hline.style_dotted)
+bgcolor(v_funding and crowded_long ? color.new(color.red, 90) : v_funding and crowded_short ? color.new(color.green, 90) : na, title="Crowding")
+plotshape(v_funding and crowded_long and not crowded_long[1], "Crowded longs", shape.triangledown, location.top, color.red, size=size.tiny)
+plotshape(v_funding and crowded_short and not crowded_short[1], "Crowded shorts", shape.triangleup, location.bottom, color.green, size=size.tiny)
+
+// Spread view: Binance − Hyperliquid with its ±z band
+spread_mid = ta.sma(venue_spread, z_len)
+spread_sd  = ta.stdev(venue_spread, z_len)
+plot(v_spread ? venue_spread : na, "Binance − Hyperliquid APR", color.new(color.yellow, 0), 2)
+plot(v_spread ? spread_mid + z_extreme * spread_sd : na, "Spread upper band", color.new(color.yellow, 70), 1)
+plot(v_spread ? spread_mid - z_extreme * spread_sd : na, "Spread lower band", color.new(color.yellow, 70), 1)
+plotshape((v_spread or v_funding) and venue_dislocated and not venue_dislocated[1], "Venue spread", shape.diamond, location.top, color.yellow, size=size.tiny)
+
+// Premium view: perp premium and open-interest change
+plot(v_premium ? premium_bps : na, "Perp premium (bps)", color.new(color.orange, 0), 2)
+plot(v_premium ? oi_change : na, "Open interest Δ %", nz(oi_change) >= 0 ? color.new(color.teal, 50) : color.new(color.red, 50), style=plot.style_columns)
+
+hline(0, "Zero", color.gray)
+
+var table t = table.new(position.top_right, 2, 9, bgcolor=color.new(color.black, 20), border_color=color.gray, border_width=1)
+if barstate.islast and show_table
+    table.cell(t, 0, 0, "Crowding score", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 0, (na(score) ? "n/a" : (score > 0 ? "+" : "") + str.tostring(score, "#.#")) + " / ±20: " + score_label, text_color=nz(score) > score_hot ? color.red : nz(score) < -score_hot ? color.green : color.white, text_size=size.small)
+    table.cell(t, 0, 1, "Funding APR", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 1, str.tostring(funding_apr, "#.##") + "% (z " + str.tostring(funding_z, "#.#") + ")", text_color=funding_apr >= 0 ? color.teal : color.red, text_size=size.small)
+    table.cell(t, 0, 2, "Perp premium", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 2, str.tostring(premium_bps, "#.#") + " bps (z " + str.tostring(premium_z, "#.#") + ")", text_color=color.orange, text_size=size.small)
+    table.cell(t, 0, 3, "Open interest Δ", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 3, na(oi_change) ? "n/a" : str.tostring(oi_change, "#.##") + "% / " + str.tostring(oi_hours) + "h", text_color=color.white, text_size=size.small)
+    table.cell(t, 0, 4, "Positioning", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 4, crowded_long ? "Crowded longs" : crowded_short ? "Crowded shorts" : "Normal", text_color=crowded_long ? color.red : crowded_short ? color.green : color.gray, text_size=size.small)
+    table.cell(t, 0, 5, "Carry", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 5, carry_on ? "Long spot / short perp earns ~" + str.tostring(funding_apr, "#.#") + "% APR" : reverse_carry ? "Short spot / long perp earns ~" + str.tostring(-funding_apr, "#.#") + "% APR" : "Below threshold", text_color=carry_on or reverse_carry ? color.yellow : color.gray, text_size=size.small)
+    table.cell(t, 0, 6, "Hyperliquid APR", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 6, on_hl ? "this is the Hyperliquid perp" : not compare_hl ? "off" : na(hl_apr) ? "no Hyperliquid perp" : str.tostring(hl_apr, "#.##") + "%", text_color=color.fuchsia, text_size=size.small)
+    table.cell(t, 0, 7, "Venue spread", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 7, na(venue_spread) ? "n/a" : str.tostring(venue_spread, "#.##") + " pts (z " + str.tostring(venue_z, "#.#") + ")" + (venue_dislocated ? (venue_spread > 0 ? ": short Binance / long Hyperliquid" : ": long Binance / short Hyperliquid") : ""), text_color=venue_dislocated ? color.yellow : color.gray, text_size=size.small)
+    table.cell(t, 0, 8, "Note", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 8, "Gross of fees; funding can flip", text_color=color.gray, text_size=size.small)
+
+alertcondition(crowded_long and not crowded_long[1], "Crowded longs", "Funding extreme with rising open interest.")
+alertcondition(crowded_short and not crowded_short[1], "Crowded shorts", "Negative funding extreme with rising open interest.")
+alertcondition(carry_on and not carry_on[1], "Carry above threshold", "Funding APR crossed the carry threshold.")
+alertcondition(venue_dislocated and not venue_dislocated[1], "Venue funding spread", "Binance and Hyperliquid funding diverged beyond the threshold.")
+alertcondition(score > score_hot and not (score[1] > score_hot), "Crowding score: longs crowded", "Crowding score rose above the threshold.")
+alertcondition(score < -score_hot and not (score[1] < -score_hot), "Crowding score: shorts crowded", "Crowding score fell below the threshold.")

@@ -1,0 +1,30 @@
+[package]
+name = "pinechart-core"
+version = "0.1.0"
+edition = "2024"
+default-run = "pinechart-core"
+description = "Low-latency market data core for pinechart: exchange trades -> candles -> binary websocket"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+bytes = "1"
+libc = "0.2"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+parking_lot = "0.12"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "http2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
+# hl_capture: sans-io TLS and WebSocket framing on a blocking, single-threaded socket loop.
+httparse = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tungstenite = "0.30"
+webpki-roots = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

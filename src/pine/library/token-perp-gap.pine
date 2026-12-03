@@ -1,0 +1,122 @@
+//@version=6
+// Token vs perp gap (pinechart, 2026-10-30).
+// One stock, two prices that both trade around the clock:
+//  - ROBINHOOD:<SYMBOL>: the Robinhood Chain stock token's DEX price, per share (the
+//    token price ÷ Robinhood's multiplier), from one USDG/WETH pool via GeckoTerminal;
+//  - HYPERLIQUID:xyz:<SYMBOL>: the Hyperliquid stock perpetual.
+// Gap = token / perp − 1, in basis points. Its z-score against its own recent history
+// marks dislocations. Only Robinhood's authorised participant can mint or redeem tokens,
+// so for anyone else a gap is a bet that it closes, not riskless arbitrage.
+// Weekend read (US market closed Fri 20:00 → Sun 20:00 New York time; holidays not
+// modelled): when the token's 24/5 session reopens on Sunday evening, its price
+// re-anchors to live stock trading. If the perp moved over the weekend and the token
+// did not follow, the token should catch up: expected reopen move = (perp now / perp at
+// Friday 20:00) ÷ (token now / token at Friday 20:00) − 1. After each reopen the script
+// measures the token's actual move over the next hour and keeps score across the chart
+// (sign right; correlation once 8 weekends are scored), so the idea is tested on every
+// weekend the chart covers.
+// Needs a 1h chart or finer. Not modelled: fees, pool depth, gas, eligibility (Robinhood
+// does not offer stock tokens to residents of Canada, the US, the UK or Switzerland).
+indicator("Token vs Perp Gap", overlay=false)
+
+stock      = input.string("", "Stock (blank = the chart's stock perp, else AAPL)")
+show_table = input.bool(true, "Show dashboard")
+z_hours    = input.int(168, "Gap z-score lookback (hours)", minval=4)
+z_extreme  = input.float(2.0, "Dislocated beyond |z|", minval=0.5, step=0.25)
+gap_min    = input.float(20.0, "…and beyond |gap| (bps)", minval=0.0, step=5.0)
+after_h    = input.int(1, "Score the reopen over (hours)", minval=1, maxval=12)
+min_exp    = input.float(10.0, "Count reopens with |expected| above (bps)", minval=0.0, step=5.0)
+
+// On a Hyperliquid stock-perp chart (HYPERLIQUID:xyz:AAPL) a blank input means that stock.
+s        = str.upper(stock != "" ? stock : str.startswith(syminfo.tickerid, "HYPERLIQUID__xyz__") ? syminfo.basecurrency : "AAPL")
+bar_secs = timeframe.in_seconds()
+fine     = bar_secs <= 3600
+z_len    = math.max(10, math.min(1000, math.round(z_hours * 3600 / bar_secs)))
+n_after  = math.max(1, math.round(after_h * 3600 / bar_secs))
+
+token = request.security("ROBINHOOD:" + s, timeframe.period, close, ignore_invalid_symbol=true)
+perp  = request.security("HYPERLIQUID:xyz:" + s, timeframe.period, close, ignore_invalid_symbol=true)
+
+gap_bps  = token > 0 and perp > 0 ? (token / perp - 1) * 10000 : na
+gap_mid  = ta.sma(gap_bps, z_len)
+gap_sd   = ta.stdev(gap_bps, z_len)
+gap_z    = gap_sd > 0 ? (gap_bps - gap_mid) / gap_sd : na
+dislocated = math.abs(nz(gap_z)) > z_extreme and math.abs(nz(gap_bps)) > gap_min
+
+// --- Weekend: Fri 20:00 → Sun 20:00, New York time ---
+ny_dow  = dayofweek(time, "America/New_York")
+ny_hour = hour(time, "America/New_York")
+weekend = fine and ((ny_dow == dayofweek.friday and ny_hour >= 20) or ny_dow == dayofweek.saturday or (ny_dow == dayofweek.sunday and ny_hour < 20))
+starts  = weekend and not weekend[1]
+reopens = weekend[1] and not weekend
+
+var float fri_token = na
+var float fri_perp  = na
+if starts
+    // The bar that ended at Friday 20:00 is the reference.
+    fri_token := token[1]
+    fri_perp  := perp[1]
+expected_bps = weekend and fri_token > 0 and fri_perp > 0 and token > 0 and perp > 0 ? ((perp / fri_perp) / (token / fri_token) - 1) * 10000 : na
+
+// --- Score each reopen: expected (at the last weekend bar) vs the token's move after it ---
+var float pending_exp = na
+var float pending_px  = na
+var int   pending_at  = na
+var float last_exp = na
+var float last_act = na
+var int   n = 0
+var int   hits = 0
+var float sx = 0.0
+var float sy = 0.0
+var float sxx = 0.0
+var float syy = 0.0
+var float sxy = 0.0
+if reopens and not na(expected_bps[1]) and token[1] > 0
+    pending_exp := expected_bps[1]
+    pending_px  := token[1]
+    pending_at  := bar_index
+if not na(pending_at) and bar_index - pending_at >= n_after - 1 and token > 0
+    act = (token / pending_px - 1) * 10000
+    last_exp := pending_exp
+    last_act := act
+    if math.abs(pending_exp) > min_exp
+        n += 1
+        hits += math.sign(act) == math.sign(pending_exp) ? 1 : 0
+        sx += pending_exp
+        sy += act
+        sxx += pending_exp * pending_exp
+        syy += act * act
+        sxy += pending_exp * act
+    pending_at := na
+corr_den = math.sqrt(math.max(0.0, n * sxx - sx * sx) * math.max(0.0, n * syy - sy * sy))
+corr     = n >= 8 and corr_den > 0 ? (n * sxy - sx * sy) / corr_den : na
+
+plot(gap_bps, "Gap (bps)", color.new(color.yellow, 0), 2)
+plot(gap_mid + z_extreme * gap_sd, "Gap upper band", color.new(color.yellow, 75), 1)
+plot(gap_mid - z_extreme * gap_sd, "Gap lower band", color.new(color.yellow, 75), 1)
+plot(expected_bps, "Expected reopen move (bps)", color.new(color.aqua, 0), 2, plot.style_stepline)
+hline(0, "Zero", color.gray)
+bgcolor(weekend ? color.new(color.gray, 88) : na, title="Weekend")
+plotshape(dislocated and not dislocated[1], "Dislocated", shape.diamond, location.top, color.yellow, size=size.tiny)
+plotshape(reopens, "Reopen", shape.circle, location.bottom, color.aqua, size=size.tiny)
+
+f_bps(x) => na(x) ? "n/a" : (x > 0 ? "+" : "") + str.tostring(x, "#.#") + " bps"
+var table t = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20), border_color=color.gray, border_width=1)
+if barstate.islast and show_table
+    table.cell(t, 0, 0, "Gap now", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 0, f_bps(gap_bps) + (na(gap_z) ? "" : " (z " + str.tostring(gap_z, "#.#") + ")") + (dislocated ? ": dislocated" : ""), text_color=dislocated ? color.yellow : color.white, text_size=size.small)
+    table.cell(t, 0, 1, "Token / perp", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 1, (na(token) ? "no token price" : str.tostring(token, "#.##")) + " / " + (na(perp) ? "no perp price" : str.tostring(perp, "#.##")), text_color=color.white, text_size=size.small)
+    table.cell(t, 0, 2, "Session", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 2, not fine ? "use a 1h chart or finer" : weekend ? "Weekend: stock closed, token and perp trading" : "Stock market week", text_color=weekend ? color.aqua : color.gray, text_size=size.small)
+    table.cell(t, 0, 3, weekend ? "Expected reopen move" : "Last reopen", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 3, weekend ? f_bps(expected_bps) : na(last_exp) ? "none on this chart" : "expected " + f_bps(last_exp) + ", actual " + f_bps(last_act), text_color=color.aqua, text_size=size.small)
+    table.cell(t, 0, 4, "Reopen record", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 4, n == 0 ? "no scored reopens yet" : str.tostring(hits) + "/" + str.tostring(n) + " right sign" + (na(corr) ? "" : ", r " + str.tostring(corr, "#.##")), text_color=color.white, text_size=size.small)
+    table.cell(t, 0, 5, "Scored", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 5, "first " + str.tostring(after_h) + "h after reopen, |expected| > " + str.tostring(min_exp, "#") + " bps", text_color=color.gray, text_size=size.small)
+    table.cell(t, 0, 6, "Note", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 6, "A bet the gap closes, not arbitrage; gross of fees", text_color=color.gray, text_size=size.small)
+
+alertcondition(dislocated and not dislocated[1], "Gap dislocated", "Token vs perp gap beyond the z and bps thresholds.")
+alertcondition(weekend and math.abs(nz(expected_bps)) > min_exp and not (math.abs(nz(expected_bps[1])) > min_exp), "Weekend catch-up building", "The perp has moved away from the token since Friday's close.")

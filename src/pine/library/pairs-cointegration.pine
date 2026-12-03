@@ -1,0 +1,81 @@
+//@version=6
+// Pairs cointegration, Engle–Granger style (pinechart, 2026-10-30).
+// Two assets are cointegrated when a fixed mix of them, log(A) − β·log(B),
+// reverts to a mean even though each price wanders. Steps:
+//  1. Rolling OLS of log(chart) on log(pair) over the window gives the hedge
+//     ratio β and the spread (the residual).
+//  2. Dickey–Fuller regression on the spread: Δs = γ·s[1] + c. A t-stat on γ
+//     below the critical value (≈ −3.37 at 5% for two series) points to
+//     cointegration. Half-life of reversion = −ln 2 / ln(1 + γ) bars.
+//  3. Trade the spread's z-score only while the test passes.
+// Indicative, not a formal test: β and the spread are re-estimated every bar,
+// there are no lags in the DF regression, and the stdev is the population one.
+// Use the half-life to pick a holding horizon, and a long window for a stable β.
+indicator("Pairs Cointegration (Engle–Granger)", overlay=false)
+
+show_table = input.bool(true, "Show dashboard")
+
+pair      = input.symbol("BINANCE:ETHUSDT", "Pair with")
+len       = input.int(300, "Regression window (bars)", minval=50)
+z_len     = input.int(100, "Z-score window (bars)", minval=10)
+z_entry   = input.float(2.0, "Entry |z|", minval=0.5, step=0.25)
+z_exit    = input.float(0.5, "Exit |z|", minval=0.0, step=0.25)
+adf_crit  = input.float(-3.37, "DF critical value (5%, 2 series)", step=0.01)
+max_hl    = input.int(200, "Max half-life (bars)", minval=1)
+
+y = math.log(close)
+x = math.log(request.security(pair, timeframe.period, close))
+
+// 1. Rolling hedge ratio
+corr_xy = ta.correlation(y, x, len)
+beta    = corr_xy * ta.stdev(y, len) / ta.stdev(x, len)
+alpha   = ta.sma(y, len) - beta * ta.sma(x, len)
+spread  = y - (alpha + beta * x)
+z_sd = ta.stdev(spread, z_len)
+z = z_sd > 0 ? (spread - ta.sma(spread, z_len)) / z_sd : na
+
+// 2. Dickey–Fuller on the spread
+ds    = spread - spread[1]
+s1    = spread[1]
+sd_ds = ta.stdev(ds, len)
+sd_s1 = ta.stdev(s1, len)
+gamma = sd_s1 > 0 ? ta.correlation(ds, s1, len) * sd_ds / sd_s1 : na
+resid_var = math.max(sd_ds * sd_ds - gamma * gamma * sd_s1 * sd_s1, 1e-18)
+se    = sd_s1 > 0 ? math.sqrt(resid_var / (len * sd_s1 * sd_s1)) : na
+df_t  = se > 0 ? gamma / se : na
+half_life = gamma < 0 and gamma > -1 ? -math.log(2) / math.log(1 + gamma) : na
+cointegrated = df_t < adf_crit and not na(half_life) and half_life <= max_hl
+
+// 3. Signals on the spread
+long_spread  = cointegrated and ta.crossunder(z, -z_entry)
+short_spread = cointegrated and ta.crossover(z, z_entry)
+exit_spread  = ta.cross(z, z_exit) or ta.cross(z, -z_exit)
+
+plot(z, "Spread z-score", cointegrated ? color.new(color.aqua, 0) : color.new(color.gray, 40), 2)
+hline(z_entry, "Entry +", color.new(color.red, 40))
+hline(-z_entry, "Entry −", color.new(color.green, 40))
+hline(z_exit, "Exit +", color.new(color.gray, 60), linestyle=hline.style_dotted)
+hline(-z_exit, "Exit −", color.new(color.gray, 60), linestyle=hline.style_dotted)
+hline(0, "Mean", color.gray)
+bgcolor(cointegrated or na(df_t) ? na : color.new(color.gray, 90), title="Not cointegrated")
+plotshape(long_spread, "Long spread", shape.triangleup, location.bottom, color.green, text="LONG A / SHORT β·B")
+plotshape(short_spread, "Short spread", shape.triangledown, location.top, color.red, text="SHORT A / LONG β·B")
+
+var table t = table.new(position.top_right, 2, 6, bgcolor=color.new(color.black, 20), border_color=color.gray, border_width=1)
+if barstate.islast and show_table
+    table.cell(t, 0, 0, "Pair", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 0, syminfo.ticker + " vs " + str.replace_all(pair, "__", ":"), text_color=color.white, text_size=size.small)
+    table.cell(t, 0, 1, "Hedge ratio β", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 1, str.tostring(beta, "#.###") + " (corr " + str.tostring(corr_xy, "#.##") + ")", text_color=color.white, text_size=size.small)
+    table.cell(t, 0, 2, "DF t-stat", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 2, str.tostring(df_t, "#.##") + " vs " + str.tostring(adf_crit, "#.##"), text_color=df_t < adf_crit ? color.green : color.red, text_size=size.small)
+    table.cell(t, 0, 3, "Half-life", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 3, na(half_life) ? "no reversion" : str.tostring(half_life, "#") + " bars", text_color=color.white, text_size=size.small)
+    table.cell(t, 0, 4, "Spread z", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 4, str.tostring(z, "#.##"), text_color=math.abs(nz(z)) > z_entry ? color.yellow : color.white, text_size=size.small)
+    table.cell(t, 0, 5, "State", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 5, not cointegrated ? "Not cointegrated: no trade" : z > z_entry ? "Spread rich: short A / long β·B" : z < -z_entry ? "Spread cheap: long A / short β·B" : "Inside bands", text_color=cointegrated ? color.aqua : color.gray, text_size=size.small)
+
+alertcondition(long_spread, "Long spread", "Spread z below −entry while cointegrated.")
+alertcondition(short_spread, "Short spread", "Spread z above +entry while cointegrated.")
+alertcondition(exit_spread, "Spread exit", "Spread z crossed the exit band.")

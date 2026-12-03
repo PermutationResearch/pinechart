@@ -1,0 +1,73 @@
+//@version=6
+// Regime compass: momentum vs mean reversion vs no edge (pinechart, 2026-10-30).
+// Three independent reads of the same question: do returns persist or revert?
+//  - Variance ratio (Lo–MacKinlay 1988): VR(q) = Var(q-bar returns) / (q · Var(1-bar)).
+//    VR > 1 means trending, VR < 1 mean-reverting. The z-stat uses the
+//    homoskedastic standard error; |z| > 2 is the usual bar.
+//  - Hurst exponent (aggregated variance): H > 0.5 persistent, H < 0.5 anti-persistent.
+//  - Half-life of price around its moving average, from Δd = γ·d[1]: short = fast reversion.
+// Trend strength: time-series momentum t-stat = L-bar return / (σ₁ · √L)
+// (Moskowitz, Ooi & Pedersen 2012 use its sign).
+// Verdict: momentum when VR z and H agree on persistence and the trend t-stat
+// is strong; mean-reversion when they agree on anti-persistence and the
+// half-life is short; otherwise no edge. Thresholds are inputs.
+indicator("Regime Compass", overlay=false)
+
+show_table = input.bool(true, "Show dashboard")
+
+win      = input.int(500, "Estimation window (bars)", minval=50)
+q        = input.int(8, "Variance-ratio horizon q (bars)", minval=2, maxval=128)
+mom_len  = input.int(96, "Momentum lookback L (bars)", minval=5)
+ma_len   = input.int(48, "Mean for half-life (bars)", minval=5)
+vr_z_min = input.float(2.0, "Variance-ratio |z| for a verdict", minval=0.5, step=0.25)
+mom_min  = input.float(1.5, "Momentum |t| for a trend", minval=0.5, step=0.25)
+hl_max   = input.int(48, "Mean reversion: max half-life (bars)", minval=1)
+
+r1 = math.log(close / close[1])
+rq = math.log(close / close[q])
+var_1 = ta.variance(r1, win)
+var_q = ta.variance(rq, win)
+vr    = var_1 > 0 ? var_q / (q * var_1) : na
+vr_se = math.sqrt(2.0 * (2 * q - 1) * (q - 1) / (3.0 * q * win))
+vr_z  = (vr - 1) / vr_se
+hurst = var_1 > 0 and var_q > 0 ? 0.5 * math.log(var_q / var_1) / math.log(q) : na
+
+dev   = math.log(close) - math.log(ta.sma(close, ma_len))
+d_dev = dev - dev[1]
+sd_d1 = ta.stdev(dev[1], win)
+gamma = sd_d1 > 0 ? ta.correlation(d_dev, dev[1], win) * ta.stdev(d_dev, win) / sd_d1 : na
+half_life = gamma < 0 and gamma > -1 ? -math.log(2) / math.log(1 + gamma) : na
+
+sigma1  = ta.stdev(r1, win)
+mom_t   = sigma1 > 0 ? math.log(close / close[mom_len]) / (sigma1 * math.sqrt(mom_len)) : na
+
+trending  = vr_z > vr_z_min and nz(hurst, 0.5) > 0.5 and math.abs(nz(mom_t)) > mom_min
+reverting = vr_z < -vr_z_min and nz(hurst, 0.5) < 0.5 and not na(half_life) and half_life <= hl_max
+regime    = trending ? 1 : reverting ? -1 : 0
+
+plot(vr_z, "Variance-ratio z", color.new(color.aqua, 0), 2)
+plot(mom_t, "Momentum t-stat", mom_t >= 0 ? color.new(color.green, 30) : color.new(color.red, 30), 1, plot.style_columns)
+hline(vr_z_min, "Trend threshold", color.new(color.orange, 40), linestyle=hline.style_dotted)
+hline(-vr_z_min, "Reversion threshold", color.new(color.purple, 40), linestyle=hline.style_dotted)
+hline(0, "Zero", color.gray)
+bgcolor(regime == 1 ? color.new(color.orange, 88) : regime == -1 ? color.new(color.purple, 88) : na, title="Regime")
+plotshape(regime == 1 and regime[1] != 1, "Momentum regime", shape.triangleup, location.top, color.orange, text="MOMENTUM")
+plotshape(regime == -1 and regime[1] != -1, "Reversion regime", shape.circle, location.bottom, color.purple, text="REVERT")
+
+var table t = table.new(position.top_right, 2, 6, bgcolor=color.new(color.black, 20), border_color=color.gray, border_width=1)
+if barstate.islast and show_table
+    table.cell(t, 0, 0, "Variance ratio", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 0, str.tostring(vr, "#.##") + " (z " + str.tostring(vr_z, "#.#") + ")", text_color=vr_z > vr_z_min ? color.orange : vr_z < -vr_z_min ? color.purple : color.gray, text_size=size.small)
+    table.cell(t, 0, 1, "Hurst", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 1, str.tostring(hurst, "#.##"), text_color=color.white, text_size=size.small)
+    table.cell(t, 0, 2, "Half-life to mean", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 2, na(half_life) ? "no reversion" : str.tostring(half_life, "#") + " bars", text_color=color.white, text_size=size.small)
+    table.cell(t, 0, 3, "Momentum t", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 3, str.tostring(mom_t, "#.##"), text_color=mom_t >= 0 ? color.green : color.red, text_size=size.small)
+    table.cell(t, 0, 4, "Verdict", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 4, regime == 1 ? (mom_t >= 0 ? "Momentum: follow the uptrend" : "Momentum: follow the downtrend") : regime == -1 ? "Mean reversion: fade extremes" : "No clear edge", text_color=regime == 1 ? color.orange : regime == -1 ? color.purple : color.gray, text_size=size.small)
+    table.cell(t, 0, 5, "Window", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 5, str.tostring(win) + " bars, q = " + str.tostring(q), text_color=color.gray, text_size=size.small)
+
+alertcondition(regime == 1 and regime[1] != 1, "Momentum regime", "Variance ratio, Hurst and momentum agree on a trend.")
+alertcondition(regime == -1 and regime[1] != -1, "Reversion regime", "Variance ratio, Hurst and half-life agree on mean reversion.")

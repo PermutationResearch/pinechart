@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>pinechart</title>
+  </head>
+  <body>
+    <header class="bar">
+      <span class="brand">pinechart</span>
+      <form id="sym-form" class="sym">
+        <input id="symbol" autocomplete="off" spellcheck="false" aria-label="Symbol" />
+      </form>
+      <nav id="intervals" class="seg" aria-label="Interval"></nav>
+      <nav id="layouts" class="seg layouts" aria-label="Chart layout">
+        <button data-n="1" title="One chart" aria-label="One chart"><svg viewBox="0 0 16 12" width="16" height="12" aria-hidden="true"><rect x="0.5" y="0.5" width="15" height="11" rx="1"/></svg></button>
+        <button data-n="2" title="Two charts side by side" aria-label="Two charts side by side"><svg viewBox="0 0 16 12" width="16" height="12" aria-hidden="true"><rect x="0.5" y="0.5" width="7" height="11" rx="1"/><rect x="8.5" y="0.5" width="7" height="11" rx="1"/></svg></button>
+        <button data-n="3" title="Main chart and two panels" aria-label="Main chart and two panels"><svg viewBox="0 0 16 12" width="16" height="12" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="11" rx="1"/><rect x="10.5" y="0.5" width="5" height="5" rx="1"/><rect x="10.5" y="6.5" width="5" height="5" rx="1"/></svg></button>
+        <button data-n="4" title="Four charts" aria-label="Four charts"><svg viewBox="0 0 16 12" width="16" height="12" aria-hidden="true"><rect x="0.5" y="0.5" width="7" height="5" rx="1"/><rect x="8.5" y="0.5" width="7" height="5" rx="1"/><rect x="0.5" y="6.5" width="7" height="5" rx="1"/><rect x="8.5" y="6.5" width="7" height="5" rx="1"/></svg></button>
+      </nav>
+      <span id="status" class="dot" data-state="connecting" title="connecting"></span>
+      <div class="trenches">
+        <button id="trenches-btn" class="btn ghost" aria-haspopup="menu" aria-expanded="false" aria-controls="trenches-menu" title="Robinhood Trenches (Market Desk) pages">Trenches</button>
+        <div id="trenches-menu" class="trenches-menu" role="menu" hidden></div>
+      </div>
+      <button id="side-toggle" class="btn ghost side-toggle" aria-controls="side" aria-expanded="true">Watchlist &amp; indicators</button>
+    </header>
+
+    <main class="layout">
+      <section id="charts" class="charts" data-layout="1" aria-label="Charts"></section>
+      <aside id="side" class="side">
+        <div class="side-head wl-head">
+          <button id="side-close" class="icon side-close" aria-label="Hide the side panel" title="Hide the side panel (\)">⟩</button>
+          <h2>Watchlist <span id="wl-count" class="wl-count"></span></h2>
+        </div>
+        <div id="wl-tabs" class="wv-tabs" role="tablist" aria-label="Watchlist views"></div>
+        <section id="watchlist" class="wl" aria-label="My list"></section>
+        <section id="wl-radar" class="wv" aria-label="Where to look now" hidden></section>
+        <section id="wl-forecast" class="wv" aria-label="Daily forecast watch" hidden></section>
+        <section id="wl-divergence" class="wv" aria-label="Price vs forecast divergence" hidden></section>
+        <section id="of" class="of" aria-label="Order flow"></section>
+        <div class="side-head">
+          <h2>
+            <button id="ind-collapse" class="sec-toggle" type="button" aria-expanded="true" aria-controls="ind-body"><span class="sec-chevron">▾</span>Indicators</button>
+            <span id="side-target" class="side-target"></span>
+            <span id="ind-summary" class="sec-summary" hidden></span>
+          </h2>
+          <button id="add" class="btn">New</button>
+          <label class="btn">Upload<input id="upload" type="file" accept=".pine,.txt,.pinescript" multiple hidden /></label>
+        </div>
+        <div id="ind-body" class="ind-body">
+        <select id="examples" class="examples" aria-label="Add indicator from library or examples"></select>
+        <ul id="ind-list" class="ind-list"></ul>
+
+        <section id="editor" class="editor" hidden>
+          <textarea id="code" spellcheck="false" aria-label="Pine Script source"></textarea>
+          <div class="ed-foot">
+            <span id="ed-status"></span>
+            <button id="close-ed" class="btn ghost">Close</button>
+            <button id="apply" class="btn primary" title="⌘/Ctrl + Enter">Apply</button>
+          </div>
+          <div id="inputs" class="inputs"></div>
+        </section>
+        </div>
+        <p class="hint">Drop a <code>.pine</code> file anywhere to add it. Pine runs in a worker via PineTS (AGPL-3.0).</p>
+      </aside>
+    </main>
+    <div id="toast" class="toast" role="status" hidden></div>
+    <div id="core-down" class="toast core-down" role="alert" hidden></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

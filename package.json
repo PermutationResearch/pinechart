@@ -1,0 +1,28 @@
+{
+  "name": "pinechart",
+  "version": "1.0.0",
+  "description": "Low-latency crypto chart with a Rust market-data core and Pine Script indicators",
+  "scripts": {
+    "test": "vitest run",
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "core": "cargo run --release --manifest-path core/Cargo.toml",
+    "test:core": "cargo test --manifest-path core/Cargo.toml",
+    "latency": "node scripts/latency-probe.mjs"
+  },
+  "license": "UNLICENSED",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "lightweight-charts": "^5.2.1",
+    "pinets": "^0.13.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.5",
+    "vitest": "^5.0.5"
+  }
+}
